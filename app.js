@@ -8,22 +8,100 @@
   const parseAmt = v => { const n = parseFloat(String(v || '').replace(/\s/g, '').replace(',', '.')); return isNaN(n) ? null : n; };
 
   // ---------------- dane ----------------
+  // Pamięć telefonu: ostatnia kopia danych (do pracy bez internetu) i kolejka wpisów czekających na wysłanie.
+  const LS = {
+    get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } },
+    del(k) { try { localStorage.removeItem(k); } catch (e) {} }
+  };
+  const CACHE = 'komis.cache', QUEUE = 'komis.queue';
+  const offId = p => { const d = new Date(), z = n => String(n).padStart(2, '0'); return p + '-' + String(d.getFullYear()).slice(2) + z(d.getMonth() + 1) + z(d.getDate()) + '-' + Math.random().toString(36).replace(/[^a-z]/g, '').slice(0, 4); };
+  const ID_COL = { costs: 9, general: 12 };
+
   const Store = {
-    mode: (() => { try { return sessionStorage.getItem('komis.mode') || ''; } catch (e) { return ''; } })(),
+    mode: LS.get('komis.mode', ''),
     raw: null, M: null, loading: false,
-    setMode(m) { this.mode = m; try { m ? sessionStorage.setItem('komis.mode', m) : sessionStorage.removeItem('komis.mode'); } catch (e) {} },
+    offline: false,   // true = pokazujemy kopię z telefonu (brak sieci albo brak zalogowania)
+    cachedAt: null,
+    queue: LS.get(QUEUE, []),
+    setMode(m) { this.mode = m; m ? LS.set('komis.mode', m) : LS.del('komis.mode'); },
+    saveQueue() { LS.set(QUEUE, this.queue); },
+    useCache() {
+      const c = LS.get(CACHE, null);
+      if (!c || !c.raw) return false;
+      this.raw = c.raw; this.cachedAt = c.t; this.offline = true;
+      return true;
+    },
     async load() {
-      if (this.mode === 'demo') { this.raw = this.raw || Demo.make(); }
+      if (this.mode === 'demo') { this.raw = this.raw || Demo.make(); this.offline = false; }
       else {
-        const r = await Api.batchGet(Model.RANGES);
-        const v = r.valueRanges.map(x => x.values || []);
-        this.raw = { cars: v[0], costs: v[1], general: v[2], settings: v[3], auctions: v[4] || [] };
+        try {
+          if (!navigator.onLine) throw new Api.NetError();
+          const r = await Api.batchGet(Model.RANGES);
+          const v = r.valueRanges.map(x => x.values || []);
+          this.raw = { cars: v[0], costs: v[1], general: v[2], settings: v[3], auctions: v[4] || [] };
+          this.offline = false; this.cachedAt = Date.now();
+          LS.set(CACHE, { t: this.cachedAt, raw: this.raw });
+          this.dropSent();
+        } catch (err) {
+          if ((err.net || err.auth) && this.useCache()) { /* pracujemy na kopii */ }
+          else throw err;
+        }
       }
-      this.M = Model.build(this.raw);
+      this.M = Model.build(this.withQueue());
+    },
+    // Dane do wyświetlenia = arkusz + wpisy z kolejki (oznaczone „czeka na wysłanie”).
+    withQueue() {
+      if (!this.queue.length) return this.raw;
+      const raw = Object.assign({}, this.raw);
+      for (const q of this.queue) {
+        const row = q.row.slice();
+        row[1] = row[1] + ' ⏳';
+        raw[q.key] = (raw[q.key] || []).concat([row]);
+      }
+      return raw;
+    },
+    // Usuń z kolejki wpisy, które już są w arkuszu (np. wysłane, ale odpowiedź nie dotarła).
+    dropSent() {
+      if (!this.queue.length || !this.raw) return;
+      const have = new Set();
+      for (const k of Object.keys(ID_COL)) for (const r of (this.raw[k] || [])) if (r && r[ID_COL[k]]) have.add(String(r[ID_COL[k]]));
+      const before = this.queue.length;
+      this.queue = this.queue.filter(q => !have.has(String(q.row[ID_COL[q.key]])));
+      if (this.queue.length !== before) this.saveQueue();
+    },
+    enqueue(key, row, label) {
+      this.queue.push({ key, row, label, t: Date.now() });
+      this.saveQueue();
+      this.M = Model.build(this.withQueue());
+    },
+    async flush(silent) {
+      if (this.flushing || !this.queue.length || this.mode !== 'live') return;
+      if (!navigator.onLine) { if (!silent) toast('Brak internetu – wpisy wyślą się same, gdy wróci zasięg.', true); return; }
+      if (!Api.isSignedIn()) { if (!silent) toast('Zaloguj się, żeby wysłać zapisane wpisy.', true); render(); return; }
+      this.flushing = true; render();
+      let sent = 0;
+      try {
+        await this.load();           // świeże dane: odrzuca wpisy, które już są w arkuszu
+        while (this.queue.length) {
+          const q = this.queue[0];
+          await Api.append(SHEET[q.key] + '!A:' + COL(q.row.length - 1), [q.row]);
+          this.queue.shift(); this.saveQueue(); sent++;
+        }
+      } catch (err) {
+        if (!silent || !(err.net || err.auth)) toast(err.net ? 'Nie udało się wysłać – brak połączenia. Spróbuję ponownie.' : (err.message || String(err)), true);
+      } finally {
+        this.flushing = false;
+        if (sent) { try { await this.load(); } catch (e) {} toast('Wysłano ' + sent + ' ' + (sent === 1 ? 'zapisany wpis' : sent < 5 ? 'zapisane wpisy' : 'zapisanych wpisów') + ' do arkusza'); }
+        render();
+      }
     },
     async append(key, row) {
       if (this.mode === 'demo') { (this.raw[key] = this.raw[key] || []).push(row); }
-      else await Api.append(SHEET[key] + '!A:' + COL(row.length - 1), [row]);
+      else { this.needOnline(); await Api.append(SHEET[key] + '!A:' + COL(row.length - 1), [row]); }
+    },
+    needOnline() {
+      if (this.offline || !navigator.onLine) throw new Error(!navigator.onLine ? 'Bez internetu można tylko dodawać koszty – ta zmiana wymaga połączenia.' : 'Zaloguj się, żeby zapisać tę zmianę (bez logowania można tylko dodawać koszty).');
     },
     async set(changes) { // [{key,row,col,values:[...]}]
       if (this.mode === 'demo') {
@@ -32,6 +110,7 @@
           c.values.forEach((v, i) => { r[c.col + i] = v; });
         }
       } else {
+        this.needOnline();
         await Api.update(changes.map(c => ({ range: SHEET[c.key] + '!' + COL(c.col) + c.row + ':' + COL(c.col + c.values.length - 1) + c.row, values: [c.values] })));
       }
     }
@@ -109,9 +188,26 @@
       '<div class="user">' + (Store.mode === 'demo' ? '<span class="demo-badge">DEMO</span>' : '<span class="hide-m">' + esc(Api.email || '') + '</span>') +
       '<button class="btn ghost" data-act="logout">' + (Store.mode === 'demo' ? 'Wyjdź' : 'Wyloguj') + '</button></div>' +
       '<button class="btn primary add-car" data-act="new-car">+ Dodaj auto</button></header>' +
+      offBar() +
       '<main>' + inner + '</main>' +
       '<button class="fab" data-act="' + (page === 'auta' ? 'new-car' : page === 'aukcje' ? 'new-auction' : 'new-cost') + '">' + (page === 'auta' ? '+ Dodaj auto' : page === 'aukcje' ? '+ Dodaj aukcję' : '+ Dodaj koszt') + '</button>' +
       '<nav class="tabbar">' + NAV.map(([p, l, ic]) => '<a href="#/' + p + '" class="' + on(p) + '">' + ICON[ic] + l + '</a>').join('') + '</nav>';
+  }
+
+  function offBar() {
+    if (Store.mode !== 'live') return '';
+    const q = Store.queue.length, parts = [];
+    if (Store.offline || !navigator.onLine) {
+      const t = Store.cachedAt ? new Date(Store.cachedAt) : null;
+      const when = t ? (t.toDateString() === new Date().toDateString() ? 'dziś' : t.toLocaleDateString('pl-PL')) + ' ' + t.toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' }) : '';
+      parts.push('<span>' + (navigator.onLine ? 'Dane zapisane w telefonie' + (when ? ' (z ' + when + ')' : '') : '<b>Bez internetu</b> · koszty możesz dodawać, wyślą się później') + '</span>');
+      if (navigator.onLine && !q) parts.push('<button class="btn small" data-act="refresh">' + (Api.isSignedIn() ? 'Odśwież' : 'Zaloguj i odśwież') + '</button>');
+    }
+    if (q) {
+      parts.push('<span>⏳ <b>' + q + '</b> ' + (q === 1 ? 'wpis czeka' : q < 5 ? 'wpisy czekają' : 'wpisów czeka') + ' na wysłanie</span>');
+      if (navigator.onLine) parts.push('<button class="btn small" data-act="flush"' + (Store.flushing ? ' disabled' : '') + '>' + (Store.flushing ? 'Wysyłam…' : Api.isSignedIn() ? 'Wyślij teraz' : 'Zaloguj i wyślij') + '</button>');
+    }
+    return parts.length ? '<div class="offbar' + (q ? ' pending' : '') + '">' + parts.join('') + '</div>' : '';
   }
 
   function render() {
@@ -403,16 +499,29 @@
       async onSubmit(d) {
         const amount = parseAmt(d.amount);
         if (amount === null || amount < 0) throw new Error('Nieprawidłowa kwota.');
+        let key, row, msg;
         if (d.kind === 'car') {
           const p = Model.plateKey(d.plate);
           if (!M.carByPlate[p]) throw new Error('Nie ma auta ' + p + ' w bazie. Dodaj je najpierw („+ Dodaj auto”).');
-          const id = Model.nextId(M.costs, 'K');
-          await save(() => Store.append('costs', [p, d.what, amount, d.date, d.who, d.catCar, d.doc, '', d.note, id]), 'Dodano koszt ' + zl2(amount) + ' do ' + p);
-          if (pre.onSaved) pre.onSaved();
+          key = 'costs'; msg = 'koszt ' + zl2(amount) + ' do ' + p;
+          row = [p, d.what, amount, d.date, d.who, d.catCar, d.doc, '', d.note, Model.nextId(M.costs, 'K')];
         } else {
-          const id = Model.nextId(M.gen, 'G');
-          await save(() => Store.append('general', [d.date, d.what, d.catGen, d.kind === 'inc' ? 'Przychód' : 'Koszt', amount, d.who, d.firm, d.split, d.doc, '', 'NIE', d.note, id, '']), 'Dodano ' + (d.kind === 'inc' ? 'przychód' : 'koszt ogólny') + ' ' + zl2(amount));
+          key = 'general'; msg = (d.kind === 'inc' ? 'przychód' : 'koszt ogólny') + ' ' + zl2(amount);
+          row = [d.date, d.what, d.catGen, d.kind === 'inc' ? 'Przychód' : 'Koszt', amount, d.who, d.firm, d.split, d.doc, '', 'NIE', d.note, Model.nextId(M.gen, 'G'), ''];
         }
+        // Bez internetu (albo bez zalogowania) wpis czeka w telefonie i wysyła się sam później.
+        const queueIt = () => {
+          row[ID_COL[key]] = offId(key === 'costs' ? 'K' : 'G');
+          Store.enqueue(key, row, msg);
+          render();
+          toast('Zapisano w telefonie: ' + msg + '. Wyśle się, gdy będzie internet.');
+        };
+        if (Store.mode === 'live' && (Store.offline || !navigator.onLine)) queueIt();
+        else {
+          try { await save(() => Store.append(key, row), 'Dodano ' + msg); }
+          catch (err) { if (err.net || err.auth) queueIt(); else throw err; }
+        }
+        if (pre.onSaved) pre.onSaved();
       }
     });
   }
@@ -492,6 +601,7 @@
   }
 
   async function markSettled(carRows, genRows) {
+    genRows = genRows.filter(r => r <= (Store.raw.general || []).length + 1); // bez wpisów czekających na wysłanie
     if (!carRows.length && !genRows.length) { toast('Nic nie zaznaczono.'); return; }
     modal('Rozliczenie', '<p>Oznaczyć jako rozliczone: <b>' + carRows.length + '</b> aut i <b>' + genRows.length + '</b> pozycji kosztów ogólnych?</p><p class="small muted">Zrób to dopiero po faktycznym przekazaniu pieniędzy.</p>', {
       submitLabel: 'Tak, rozliczone',
@@ -542,7 +652,11 @@
           const pick = k => [...document.querySelectorAll('[data-pick=' + k + ']:checked')].map(i => Number(i.value));
           return markSettled(pick('car'), pick('gen'));
         }
-        case 'logout': Api.signOut(); Store.setMode(''); Store.M = null; Store.raw = null; return start();
+        case 'logout':
+          if (Store.mode === 'live' && Store.queue.length) return toast('Masz ' + Store.queue.length + ' niewysłane wpisy. Najpierw je wyślij (przycisk „Wyślij teraz”), potem się wyloguj.', true);
+          Api.signOut(); Store.setMode(''); Store.M = null; Store.raw = null; LS.del(CACHE); return start();
+        case 'flush': return Api.isSignedIn() ? Store.flush() : doLogin();
+        case 'refresh': return Api.isSignedIn() ? boot() : doLogin();
         case 'login': return doLogin();
         case 'demo': Store.setMode('demo'); return boot();
       }
@@ -582,7 +696,10 @@
   // ---------------- start ----------------
   function handleErr(err) {
     console.error(err);
-    if (err && err.auth) { Store.M = null; loginScreen(err.message); }
+    if (err && err.auth) {
+      if (Store.mode === 'live' && Store.useCache()) { Store.M = Model.build(Store.withQueue()); render(); toast('Sesja wygasła – pokazuję dane zapisane w telefonie. Zaloguj się, żeby odświeżyć.', true); }
+      else { Store.M = null; loginScreen(err.message); }
+    }
     else toast(err.message || String(err), true);
   }
   window.addEventListener('unhandledrejection', ev => handleErr(ev.reason));
@@ -597,13 +714,13 @@
   }
 
   async function doLogin() {
-    try { await Api.signIn(); Store.setMode('live'); await boot(); }
+    try { await Api.signIn(); Store.setMode('live'); await boot(); Store.flush(true); }
     catch (err) { loginScreen(err.message); }
   }
 
   async function boot() {
     $app.innerHTML = '<div class="loading"><div class="spin"></div>Wczytuję dane…</div>';
-    try { await Store.load(); render(); }
+    try { await Store.load(); render(); if (!Store.offline) Store.flush(true); }
     catch (err) { handleErr(err); if (!err.auth) loginScreen(err.message); }
   }
 
@@ -611,8 +728,22 @@
     if (window.KOMIS_PREVIEW && !Store.mode) Store.setMode('demo');
     if (Store.mode === 'demo') return boot();
     if (Store.mode === 'live' && Api.isSignedIn()) return boot();
+    // Niezalogowany albo bez internetu: otwórz ostatnią kopię z telefonu (można dodawać koszty do kolejki).
+    if (Store.mode === 'live' && Store.useCache()) { Store.M = Model.build(Store.withQueue()); return render(); }
     loginScreen();
   }
+
+  // Powrót zasięgu albo powrót do aplikacji: wyślij kolejkę / odśwież dane.
+  async function onBack() {
+    if (Store.mode !== 'live' || !Store.M) return;
+    render();
+    if (!navigator.onLine || !Api.isSignedIn()) return;
+    if (Store.queue.length) return Store.flush(true);
+    if (Store.offline) { try { await Store.load(); render(); } catch (e) {} }
+  }
+  window.addEventListener('online', onBack);
+  window.addEventListener('offline', () => Store.M && render());
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') onBack(); });
 
   window.KomisApp = { Store, render, view };
   start();

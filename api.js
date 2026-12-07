@@ -7,14 +7,16 @@ window.Api = (() => {
   let token = null, exp = 0, email = null, tokenClient = null;
 
   class AuthError extends Error { constructor(m) { super(m || 'Sesja wygasła – zaloguj się ponownie.'); this.auth = true; } }
+  class NetError extends Error { constructor() { super('Brak połączenia z internetem.'); this.net = true; } }
 
+  // Token (ważny ok. godziny) trzymamy w pamięci telefonu, żeby ponowne otwarcie aplikacji nie wymagało logowania.
   try {
-    const s = JSON.parse(sessionStorage.getItem(KEY) || 'null');
-    if (s && s.exp > Date.now()) { token = s.token; exp = s.exp; email = s.email; }
-  } catch (e) { /* brak dostępu do sessionStorage */ }
+    const s = JSON.parse(localStorage.getItem(KEY) || 'null');
+    if (s) { email = s.email || null; if (s.exp > Date.now()) { token = s.token; exp = s.exp; } }
+  } catch (e) { /* brak dostępu do pamięci */ }
 
   function save() {
-    try { sessionStorage.setItem(KEY, JSON.stringify({ token, exp, email })); } catch (e) {}
+    try { localStorage.setItem(KEY, JSON.stringify({ token, exp, email })); } catch (e) {}
   }
 
   function loadGis() {
@@ -56,18 +58,21 @@ window.Api = (() => {
 
   function signOut() {
     if (token && window.google && google.accounts && google.accounts.oauth2) google.accounts.oauth2.revoke(token, () => {});
-    token = null; exp = 0;
-    try { sessionStorage.removeItem(KEY); } catch (e) {}
+    token = null; exp = 0; email = null;
+    try { localStorage.removeItem(KEY); } catch (e) {}
   }
 
   const isSignedIn = () => !!token && Date.now() < exp;
 
   async function req(path, opts = {}) {
     if (!isSignedIn()) throw new AuthError();
-    const r = await fetch(BASE + CFG.SPREADSHEET_ID + path, {
-      ...opts,
-      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }
-    });
+    let r;
+    try {
+      r = await fetch(BASE + CFG.SPREADSHEET_ID + path, {
+        ...opts,
+        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }
+      });
+    } catch (e) { throw new NetError(); }
     if (r.status === 401) { token = null; throw new AuthError(); }
     if (!r.ok) {
       let msg = '';
@@ -82,7 +87,7 @@ window.Api = (() => {
   const safe = v => (typeof v === 'string' && /^[=+\-@]/.test(v)) ? "'" + v : (v === undefined || v === null ? '' : v);
 
   return {
-    AuthError,
+    AuthError, NetError,
     signIn, signOut, isSignedIn,
     get email() { return email; },
     batchGet(ranges) {
