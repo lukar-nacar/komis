@@ -1,7 +1,7 @@
 // Model danych: zamienia wiersze arkusza na obiekty i liczy koszty, zyski, salda i terminy.
 window.Model = (() => {
   const DAY = 86400000;
-  const RANGES = ["Auta!A2:Q", "Koszty!A2:J", "'Koszty ogólne'!A2:N", "Ustawienia!A1:F40", "Aukcje!A2:J"];
+  const RANGES = ["Auta!A2:S", "Koszty!A2:J", "'Koszty ogólne'!A2:N", "Ustawienia!A1:F40", "Aukcje!A2:J"];
 
   // --- daty: w arkuszu numer seryjny (dni od 1899-12-30) albo tekst ---
   function toISO(v) {
@@ -87,16 +87,20 @@ window.Model = (() => {
         row: i + 2, plate, model: str(r[1]), year: str(r[2]), vin: str(r[3]), firm: str(r[4]),
         bought: toISO(r[5]), status: str(r[6]) || 'Na stanie', offer: num(r[7]), sold: toISO(r[8]), price: num(r[9]),
         receiver: str(r[10]), oc: toISO(r[11]), bt: toISO(r[12]), registered: yes(r[13]), reported: yes(r[14]),
-        settled: yes(r[15]), note: str(r[16]),
+        settled: yes(r[15]), note: str(r[16]), splitL: num(r[17]), splitM: num(r[18]),
         costs: list, total, paidL, paidM, unknownPaid: total - paidL - paidM
       };
+      car.split = car.splitL !== null || car.splitM !== null;
       car.profit = car.price !== null ? car.price - total : null;
       if (car.profit !== null) {
         car.dueL = paidL + car.profit * S.share;
         car.dueM = paidM + car.profit * (1 - S.share);
-        if (car.receiver) {
-          car.balL = car.dueL - (car.receiver === S.L ? car.price : 0);
-          car.balM = car.dueM - (car.receiver === S.M ? car.price : 0);
+        // Kto ile pieniędzy od klienta dostał: cała kwota u jednej osoby albo płatność podzielona.
+        if (car.split) { car.gotL = car.splitL || 0; car.gotM = car.splitM || 0; }
+        else if (car.receiver === S.L || car.receiver === S.M) { car.gotL = car.receiver === S.L ? car.price : 0; car.gotM = car.receiver === S.M ? car.price : 0; }
+        if (car.gotL !== undefined) {
+          car.balL = car.dueL - car.gotL;
+          car.balM = car.dueM - car.gotM;
         }
       }
       car.expected = car.offer !== null ? car.offer - total : null;
@@ -135,9 +139,11 @@ window.Model = (() => {
       if (c.status === 'Sprzedany' && !c.settled) {
         if (!c.sold) issues.push({ car: c, text: 'brak daty sprzedaży' });
         if (c.price === null) issues.push({ car: c, text: 'brak ceny sprzedaży' });
-        if (!c.receiver) issues.push({ car: c, text: 'nie wpisano, kto odebrał pieniądze' });
+        if (!c.receiver && !c.split) issues.push({ car: c, text: 'nie wpisano, kto odebrał pieniądze' });
+        if (c.split && c.price !== null && Math.abs((c.splitL || 0) + (c.splitM || 0) - c.price) > 0.005) issues.push({ car: c, text: 'podzielona płatność nie sumuje się do ceny' });
       }
       if (c.status === 'Na stanie' && !c.vin) issues.push({ car: c, text: 'brak VIN' });
+      if ((c.status === 'Na stanie' || c.status === 'Aukcja') && !c.bought) issues.push({ car: c, text: 'brak daty zakupu (termin rejestracji)' });
       if (c.unknownPaid > 0.005 && !c.settled) issues.push({ car: c, text: 'koszt bez płatnika' });
     }
 

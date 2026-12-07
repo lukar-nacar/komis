@@ -355,7 +355,7 @@
       settle = '<dl class="kv"><dt>Wkład ' + esc(S.L) + '</dt><dd>' + zl2(c.paidL) + '</dd><dt>Wkład ' + esc(S.M) + '</dt><dd>' + zl2(c.paidM) + '</dd>' +
         (c.unknownPaid > 0.005 ? '<dt>Bez płatnika</dt><dd class="neg">' + zl2(c.unknownPaid) + '</dd>' : '') +
         (c.profit !== null ? '<dt>Należy ' + esc(S.L) + '</dt><dd>' + zl2(c.dueL) + '</dd><dt>Należy ' + esc(S.M) + '</dt><dd>' + zl2(c.dueM) + '</dd>' : '') +
-        '<dt>Pieniądze odebrał</dt><dd>' + esc(c.receiver || '—') + '</dd></dl>' +
+        '<dt>Pieniądze odebrał' + (c.split ? 'o' : '') + '</dt><dd>' + recvTxt(c) + '</dd></dl>' +
         '<div class="mt">' + (c.settled ? tag('Rozliczone', 'green') : c.balL !== undefined ? '<div>' + balTxt(c.balL, S) + '</div>' : tag('Uzupełnij, kto odebrał pieniądze', 'amber')) + '</div>';
     } else {
       settle = '<dl class="kv"><dt>Wkład ' + esc(S.L) + '</dt><dd>' + zl2(c.paidL) + '</dd><dt>Wkład ' + esc(S.M) + '</dt><dd>' + zl2(c.paidM) + '</dd>' +
@@ -457,7 +457,7 @@
       '<div class="small muted mt">Kwoty: plus = ' + esc(S.L) + ' ma do odebrania, minus = ma do oddania.</div>' +
       '<div class="card mt"><div class="row between"><h2>Auta</h2><label class="row small"><input type="checkbox" data-all="car"> zaznacz wszystkie</label></div><div class="list">' +
       (b.cars.length ? b.cars.map(c => '<div class="it"><label class="row" style="gap:12px"><input type="checkbox" data-pick="car" value="' + c.row + '"' + (c.balL === undefined ? ' disabled' : '') + '><span class="meta">' + plate(c.plate) + '<span class="sub">' + chip(c.firm) + '<a href="#/auto/' + encodeURIComponent(c.plate) + '">' + esc(c.model) + '</a></span></span></label><div class="amt">' +
-        (c.balL === undefined ? tag('uzupełnij, kto odebrał', 'amber') : '<b class="' + signCls(c.balL) + '">' + zl2(c.balL) + '</b><div class="small muted">zysk ' + zl(c.profit) + ' · odebrał ' + esc(c.receiver) + '</div>') + '</div></div>').join('') : '<div class="empty">Brak.</div>') + '</div></div>' +
+        (c.balL === undefined ? tag('uzupełnij, kto odebrał', 'amber') : '<b class="' + signCls(c.balL) + '">' + zl2(c.balL) + '</b><div class="small muted">zysk ' + zl(c.profit) + ' · ' + (c.split ? 'podzielona: ' : 'odebrał ') + recvTxt(c) + '</div>') + '</div></div>').join('') : '<div class="empty">Brak.</div>') + '</div></div>' +
       '<div class="card mt"><div class="row between"><h2>Koszty ogólne</h2><label class="row small"><input type="checkbox" data-all="gen"> zaznacz wszystkie</label></div><div class="list">' +
       (b.gen.length ? b.gen.map(g => { const v = g.net * ((g.who === S.L ? 1 : 0) - g.shareL); return '<div class="it"><label class="row" style="gap:12px"><input type="checkbox" data-pick="gen" value="' + g.row + '"><span class="meta"><b>' + esc(g.what) + '</b><span class="sub">' + date(g.date) + ' · ' + esc(g.who) + ' · ' + (g.type === 'Przychód' ? 'przychód ' : '') + zl2(g.amount) + '</span></span></label><div class="amt"><b class="' + signCls(v) + '">' + zl2(v) + '</b></div></div>'; }).join('') : '<div class="empty">Brak.</div>') + '</div></div>' +
       '<div class="row mt" style="justify-content:flex-end"><button class="btn primary" data-act="settle-picked">Oznacz zaznaczone jako rozliczone</button></div>';
@@ -465,6 +465,29 @@
 
   // ---------------- formularze ----------------
   const today = () => Model.todayISO();
+  // Kto odebrał pieniądze: jedna osoba albo płatność podzielona między wspólników.
+  const SPLIT = 'podzielona';
+  const recvTxt = c => c.split ? esc(Store.M.S.L) + ' ' + zl2(c.splitL || 0) + ' + ' + esc(Store.M.S.M) + ' ' + zl2(c.splitM || 0) : esc(c.receiver || '—');
+  const recvFields = (c, value) => [
+    { name: 'receiver', label: 'Kto odebrał pieniądze', type: 'select', options: [''].concat(people(), [[SPLIT, 'Podzielona – część u każdego']]), value: c && c.split ? SPLIT : value, full: true },
+    { name: 'recvL', label: 'Kwota u ' + Store.M.S.L + ' (zł)', inputmode: 'decimal', value: c && c.split ? (c.splitL ?? '') : '', hidden: true },
+    { name: 'recvM', label: 'Kwota u ' + Store.M.S.M + ' (zł)', inputmode: 'decimal', value: c && c.split ? (c.splitM ?? '') : '', hidden: true }
+  ];
+  const recvToggle = form => {
+    const sync = () => { const on = form.receiver.value === SPLIT; for (const n of ['recvL', 'recvM']) form.querySelector('[data-f=' + n + ']').classList.toggle('hidden', !on); };
+    form.receiver.addEventListener('change', sync); sync();
+    // Wpisanie jednej kwoty podpowiada drugą (reszta do ceny).
+    const fill = (src, dst) => form[src].addEventListener('input', () => { const p = parseAmt(form.price.value), v = parseAmt(form[src].value); if (p !== null && v !== null && v <= p) form[dst].value = String(Math.round((p - v) * 100) / 100).replace('.', ','); });
+    fill('recvL', 'recvM'); fill('recvM', 'recvL');
+  };
+  // Zwraca [kto odebrał, kwota u Ł, kwota u M] do zapisu w arkuszu (kolumny K, R, S).
+  const recvValues = (d, price) => {
+    if (d.receiver !== SPLIT) return [d.receiver, '', ''];
+    const l = parseAmt(d.recvL) ?? 0, m = parseAmt(d.recvM) ?? 0;
+    if (price === null) throw new Error('Przy podzielonej płatności podaj cenę sprzedaży.');
+    if (Math.abs(l + m - price) > 0.005) throw new Error('Kwoty u wspólników (' + zl2(l + m) + ') muszą dać razem cenę sprzedaży (' + zl2(price) + ').');
+    return [SPLIT, l, m];
+  };
   const people = () => [Store.M.S.L, Store.M.S.M];
 
   function costForm(prePlate, pre = {}) {
@@ -560,13 +583,16 @@
     modal('Sprzedaż ' + c.plate, fields([
       { name: 'sold', label: 'Data sprzedaży', type: 'date', value: today(), required: true },
       { name: 'price', label: 'Cena sprzedaży (zł)', inputmode: 'decimal', required: true, value: c.offer ?? '' },
-      { name: 'receiver', label: 'Kto odebrał pieniądze', type: 'select', options: people(), full: true }
+      ...recvFields(null, people()[0])
     ]) + '<p class="small muted">Zgłoszenie zbycia trzeba zrobić w ciągu ' + S.sellDays + ' dni – aplikacja przypomni o terminie.</p>', {
       submitLabel: 'Zapisz sprzedaż',
+      onOpen: recvToggle,
       async onSubmit(d) {
         const price = parseAmt(d.price);
         if (price === null) throw new Error('Podaj cenę sprzedaży.');
-        await save(() => Store.set([{ key: 'cars', row: c.row, col: 6, values: ['Sprzedany'] }, { key: 'cars', row: c.row, col: 8, values: [d.sold, price, d.receiver] }, { key: 'cars', row: c.row, col: 15, values: ['NIE'] }]),
+        if (!d.receiver) throw new Error('Wybierz, kto odebrał pieniądze.');
+        const [rcv, l, m] = recvValues(d, price);
+        await save(() => Store.set([{ key: 'cars', row: c.row, col: 6, values: ['Sprzedany'] }, { key: 'cars', row: c.row, col: 8, values: [d.sold, price, rcv] }, { key: 'cars', row: c.row, col: 15, values: ['NIE'] }, { key: 'cars', row: c.row, col: 17, values: [l, m] }]),
           'Zapisano sprzedaż ' + c.plate + ', zysk ' + zl(price - c.total));
       }
     });
@@ -585,7 +611,7 @@
       { name: 'offer', label: 'Cena ofertowa (zł)', inputmode: 'decimal', value: c.offer ?? '' },
       { name: 'sold', label: 'Data sprzedaży', type: 'date', value: c.sold },
       { name: 'price', label: 'Cena sprzedaży (zł)', inputmode: 'decimal', value: c.price ?? '' },
-      { name: 'receiver', label: 'Kto odebrał pieniądze', type: 'select', options: [''].concat(people()), value: c.receiver },
+      ...recvFields(c, c.receiver),
       { name: 'oc', label: 'Termin OC', type: 'date', value: c.oc },
       { name: 'bt', label: 'Termin badania technicznego', type: 'date', value: c.bt },
       { name: 'registered', label: 'Zarejestrowane?', type: 'select', options: ['NIE', 'TAK'], value: tn(c.registered) },
@@ -593,9 +619,11 @@
       { name: 'settled', label: 'Rozliczone?', type: 'select', options: ['NIE', 'TAK'], value: tn(c.settled) },
       { name: 'note', label: 'Uwagi', type: 'textarea', value: c.note, full: true }
     ]), {
+      onOpen: recvToggle,
       async onSubmit(d) {
         const offer = parseAmt(d.offer), price = parseAmt(d.price);
-        await save(() => Store.set([{ key: 'cars', row: c.row, col: 1, values: [d.model, d.year, d.vin.toUpperCase(), d.firm, d.bought, d.status, offer ?? '', d.sold, price ?? '', d.receiver, d.oc, d.bt, d.registered, d.reported, d.settled, d.note] }]), 'Zapisano ' + c.plate);
+        const [rcv, l, m] = recvValues(d, price);
+        await save(() => Store.set([{ key: 'cars', row: c.row, col: 1, values: [d.model, d.year, d.vin.toUpperCase(), d.firm, d.bought, d.status, offer ?? '', d.sold, price ?? '', rcv, d.oc, d.bt, d.registered, d.reported, d.settled, d.note, l, m] }]), 'Zapisano ' + c.plate);
       }
     });
   }
