@@ -1,7 +1,7 @@
 // Model danych: zamienia wiersze arkusza na obiekty i liczy koszty, zyski, salda i terminy.
 window.Model = (() => {
   const DAY = 86400000;
-  const RANGES = ["Auta!A2:S", "Koszty!A2:J", "'Koszty ogólne'!A2:N", "Ustawienia!A1:F40", "Aukcje!A2:J"];
+  const RANGES = ["Auta!A2:S", "Koszty!A2:J", "'Koszty ogólne'!A2:N", "Ustawienia!A1:F40", "Aukcje!A2:J", "Faktury!A2:L"];
 
   // --- daty: w arkuszu numer seryjny (dni od 1899-12-30) albo tekst ---
   function toISO(v) {
@@ -155,7 +155,15 @@ window.Model = (() => {
       return { row: i + 2, date: toISO(r[0]), time: t, site: str(r[2]), link: str(r[3]), what: str(r[4]), repeat: str(r[5]) || 'jednorazowo', until: toISO(r[6]), note: str(r[7]), active: str(r[8]).toUpperCase() !== 'NIE', id: str(r[9]) };
     }).filter(a => a.site || a.date);
 
-    return { S, cars, costs, gen, carByPlate, orphanCosts, alerts, issues, today, auctions };
+    // Faktury pobrane skryptem z programów do fakturowania (bez danych kupującego).
+    const invoices = (raw.invoices || []).map((r, i) => ({
+      row: i + 2, src: str(r[0]), id: str(r[1]), number: str(r[2]), issued: toISO(r[3]), sold: toISO(r[4]),
+      gross: num(r[5]), items: str(r[6]), plate: plateKey(r[7]), status: str(r[8]).toLowerCase(), kind: str(r[10]), firm: str(r[11])
+    })).filter(f => f.id || f.number);
+    for (const f of invoices) f.car = f.plate ? carByPlate[f.plate] || null : null;
+    const invPending = invoices.filter(f => f.status === 'propozycja' && f.car);
+    const invUnmatched = invoices.filter(f => f.status === 'brak dopasowania');
+    return { S, cars, costs, gen, carByPlate, orphanCosts, alerts, issues, today, auctions, invoices, invPending, invUnmatched };
   }
 
   // --- raporty ---

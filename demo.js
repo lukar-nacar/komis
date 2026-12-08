@@ -73,7 +73,13 @@ window.Demo = (() => {
       [serial(addD(today, 1)), '10:30', 'Autobid', '', 'Passat B8', 'jednorazowo', '', '', 'TAK', 'A0003'],
       [serial(addD(today, -60)), '13:00', 'carclick', '', '', 'w dni robocze', '', 'sprawdzić nowe ogłoszenia', 'TAK', 'A0004']
     ];
-    return { cars, costs, general, settings, auctions };
+    // Przykładowe faktury z programu do fakturowania: jedna do auta na stanie, jedna bez dopasowania.
+    const onStock = cars.find(c => c[6] === 'Na stanie');
+    const invoices = onStock ? [
+      ['Fakturowo', '818950', 'FV 12/12/2026', serial(today), serial(today), Math.round((onStock[7] || 45000) / 100) * 100, 'Samochód ' + onStock[1] + ' nr rej. ' + onStock[0], onStock[0], 'propozycja', '', '0', 'LUKAR'],
+      ['Fakturowo', '818951', 'FV 13/12/2026', serial(today), serial(today), 123, 'Usługa transportu', '', 'brak dopasowania', '', '0', 'LUKAR']
+    ] : [];
+    return { cars, costs, general, settings, auctions, invoices };
   }
   return { make };
 })();

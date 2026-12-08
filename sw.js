@@ -1,6 +1,6 @@
 // Service worker: przechowuje pliki aplikacji, żeby otwierała się szybko i bez sieci.
 // Kopia danych do pracy bez internetu jest w pamięci aplikacji (localStorage), nie w tym pliku.
-const VERSION = 'komis-v3';
+const VERSION = 'komis-v4';
 const SHELL = ['./', 'index.html', 'app.css', 'config.js', 'api.js', 'model.js', 'demo.js', 'ui.js', 'app.js',
   'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'lukar.svg', 'nacar.svg'];
 

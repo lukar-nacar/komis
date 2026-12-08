@@ -3,7 +3,7 @@
   const { esc, zl, zl2, signCls, date, MON, plate, chip, tag, statusTag, leftTxt, ICON, CAR_SIL, toast, modal, fields, barChart } = UI;
   const CFG = window.KOMIS_CONFIG;
   const $app = document.getElementById('app');
-  const SHEET = { cars: 'Auta', costs: 'Koszty', general: "'Koszty ogólne'", auctions: 'Aukcje' };
+  const SHEET = { cars: 'Auta', costs: 'Koszty', general: "'Koszty ogólne'", auctions: 'Aukcje', invoices: 'Faktury' };
   const COL = i => String.fromCharCode(65 + i);
   const parseAmt = v => { const n = parseFloat(String(v || '').replace(/\s/g, '').replace(',', '.')); return isNaN(n) ? null : n; };
 
@@ -39,7 +39,7 @@
           if (!navigator.onLine) throw new Api.NetError();
           const r = await Api.batchGet(Model.RANGES);
           const v = r.valueRanges.map(x => x.values || []);
-          this.raw = { cars: v[0], costs: v[1], general: v[2], settings: v[3], auctions: v[4] || [] };
+          this.raw = { cars: v[0], costs: v[1], general: v[2], settings: v[3], auctions: v[4] || [], invoices: v[5] || [] };
           this.offline = false; this.cachedAt = Date.now();
           LS.set(CACHE, { t: this.cachedAt, raw: this.raw });
           this.dropSent();
@@ -234,6 +234,37 @@
   const balTxt = (bL, S) => Math.abs(bL) < 0.5 ? 'rozliczeni na zero' : bL > 0 ? esc(S.M) + ' → ' + esc(S.L) + ': <b>' + zl2(bL) + '</b>' : esc(S.L) + ' → ' + esc(S.M) + ': <b>' + zl2(-bL) + '</b>';
   const monthRange = ym => { const [y, m] = ym.split('-').map(Number); return [ym + '-01', new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10)]; };
 
+  // ---------------- Faktury (propozycje sprzedaży z programu do fakturowania) ----------------
+  function invoicesCard() {
+    const M = Store.M, p = M.invPending;
+    if (!p.length) return '';
+    return '<div class="card mt inv"><div class="row between"><h2>Faktury sprzedaży do zatwierdzenia</h2>' + tag(p.length + '', 'amber') + '</div>' +
+      '<p class="small muted">Znalezione w programie do faktur po numerze rejestracyjnym lub VIN. Sprawdź i zatwierdź – dopiero wtedy auto będzie oznaczone jako sprzedane.</p><div class="list">' +
+      p.slice(0, 8).map(f => {
+        const c = f.car, diff = c.price !== null && f.gross !== null && Math.abs(c.price - f.gross) > 0.5;
+        return carLine(c, '<div class="small"><b>' + esc(f.number) + '</b> · ' + date(f.sold || f.issued) + ' · ' + zl2(f.gross) + '</div>' +
+          (c.status === 'Sprzedany' ? '<div class="small muted">już sprzedane' + (c.sold ? ' ' + date(c.sold) : ', brak daty') + (diff ? ' · w bazie ' + zl2(c.price) : '') + '</div>' : '') +
+          '<div class="row gap mt-s"><button class="btn small primary" data-act="inv-ok" data-row="' + f.row + '">Zatwierdź</button><button class="btn small ghost" data-act="inv-skip" data-row="' + f.row + '">To nie to auto</button></div>');
+      }).join('') + '</div>' +
+      (M.invUnmatched.length ? '<p class="small muted mt-s">' + M.invUnmatched.length + ' ' + (M.invUnmatched.length === 1 ? 'faktura' : M.invUnmatched.length < 5 ? 'faktury' : 'faktur') + ' bez dopasowania do auta (np. usługi) – są w zakładce „Faktury” w arkuszu.</p>' : '') + '</div>';
+  }
+  function invoiceApprove(f) {
+    const c = f.car, mark = { key: 'invoices', row: f.row, col: 8, values: ['zatwierdzone'] };
+    if (c.status !== 'Sprzedany') return sellForm(c, { sold: f.sold || f.issued, price: f.gross, also: [mark], title: 'Sprzedaż ' + c.plate + ' – ' + f.number });
+    // Auto już oznaczone jako sprzedane: uzupełnij datę (i ewentualnie cenę) z faktury.
+    modal('Faktura ' + f.number + ' → ' + c.plate, fields([
+      { name: 'sold', label: 'Data sprzedaży', type: 'date', value: f.sold || f.issued, required: true },
+      { name: 'price', label: 'Cena sprzedaży (zł)', inputmode: 'decimal', required: true, value: c.price ?? f.gross ?? '' }
+    ]) + (c.price !== null && f.gross !== null && Math.abs(c.price - f.gross) > 0.5 ? '<p class="small">Na fakturze: <b>' + zl2(f.gross) + '</b>, w bazie: <b>' + zl2(c.price) + '</b>. Zostaw właściwą kwotę.</p>' : ''), {
+      submitLabel: 'Zapisz',
+      async onSubmit(d) {
+        const price = parseAmt(d.price);
+        if (price === null) throw new Error('Podaj cenę sprzedaży.');
+        await save(() => Store.set([{ key: 'cars', row: c.row, col: 8, values: [d.sold, price] }, mark]), 'Uzupełniono sprzedaż ' + c.plate + ' z faktury');
+      }
+    });
+  }
+
   // ---------------- Aukcje ----------------
   const DOW = ['niedziela', 'poniedziałek', 'wtorek', 'środa', 'czwartek', 'piątek', 'sobota'];
   const dayLabel = iso => { const d = Model.daysBetween(Store.M.today, iso); const w = DOW[new Date(iso + 'T00:00:00Z').getUTCDay()]; return d === 0 ? 'Dziś' : d === 1 ? 'Jutro' : w.charAt(0).toUpperCase() + w.slice(1) + ', ' + date(iso).slice(0, 5); };
@@ -298,7 +329,7 @@
     for (const a of M.alerts) { let g = grp.find(x => x.car === a.car); if (!g) grp.push(g = { car: a.car, items: [] }); g.items.push(a); }
     const alerts = grp.slice(0, 8);
     return '<div class="head"><div><h1>Pulpit</h1><div class="sub">Komis LUKAR · NACAR · ' + date(t) + '</div></div>' + CAR_SIL + '</div>' +
-      auctionsToday() +
+      auctionsToday() + invoicesCard() +
       '<div class="grid g4 mt">' +
       kpi('Zysk netto – ' + MON[Number(t.slice(5, 7)) - 1], zl(rm.net), rm.count + ' aut · koszty ogólne ' + zl(rm.genNet), signCls(rm.net)) +
       kpi('Zysk netto – ' + t.slice(0, 4), zl(ry.net), esc(S.L) + ' ' + zl(ry.L) + ' · ' + esc(S.M) + ' ' + zl(ry.M), signCls(ry.net)) +
@@ -578,11 +609,11 @@
     });
   }
 
-  function sellForm(c) {
+  function sellForm(c, pre = {}) {
     const S = Store.M.S;
-    modal('Sprzedaż ' + c.plate, fields([
-      { name: 'sold', label: 'Data sprzedaży', type: 'date', value: today(), required: true },
-      { name: 'price', label: 'Cena sprzedaży (zł)', inputmode: 'decimal', required: true, value: c.offer ?? '' },
+    modal(pre.title || 'Sprzedaż ' + c.plate, fields([
+      { name: 'sold', label: 'Data sprzedaży', type: 'date', value: pre.sold || today(), required: true },
+      { name: 'price', label: 'Cena sprzedaży (zł)', inputmode: 'decimal', required: true, value: pre.price ?? c.offer ?? '' },
       ...recvFields(null, people()[0])
     ]) + '<p class="small muted">Zgłoszenie zbycia trzeba zrobić w ciągu ' + S.sellDays + ' dni – aplikacja przypomni o terminie.</p>', {
       submitLabel: 'Zapisz sprzedaż',
@@ -592,7 +623,7 @@
         if (price === null) throw new Error('Podaj cenę sprzedaży.');
         if (!d.receiver) throw new Error('Wybierz, kto odebrał pieniądze.');
         const [rcv, l, m] = recvValues(d, price);
-        await save(() => Store.set([{ key: 'cars', row: c.row, col: 6, values: ['Sprzedany'] }, { key: 'cars', row: c.row, col: 8, values: [d.sold, price, rcv] }, { key: 'cars', row: c.row, col: 15, values: ['NIE'] }, { key: 'cars', row: c.row, col: 17, values: [l, m] }]),
+        await save(() => Store.set([{ key: 'cars', row: c.row, col: 6, values: ['Sprzedany'] }, { key: 'cars', row: c.row, col: 8, values: [d.sold, price, rcv] }, { key: 'cars', row: c.row, col: 15, values: ['NIE'] }, { key: 'cars', row: c.row, col: 17, values: [l, m] }].concat(pre.also || [])),
           'Zapisano sprzedaż ' + c.plate + ', zysk ' + zl(price - c.total));
       }
     });
@@ -674,6 +705,8 @@
           return costForm(car.plate, { what: it.what, amount: it.amount, who: it.who, onSaved: () => { simOf(car).items.splice(i, 1); saveSims(); render(); } });
         }
         case 'sell': return sellForm(car);
+        case 'inv-ok': { const f = M.invoices.find(x => x.row === Number(a.dataset.row)); return f && invoiceApprove(f); }
+        case 'inv-skip': return save(() => Store.set([{ key: 'invoices', row: Number(a.dataset.row), col: 8, values: ['pominięte'] }]), 'Faktura pominięta');
         case 'edit-car': return editForm(car);
         case 'settle-car': return markSettled([car.row], []);
         case 'settle-picked': {

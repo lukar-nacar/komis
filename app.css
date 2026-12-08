@@ -147,6 +147,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--blue)}
 /* mobile */
 .tabbar{display:none}
 .fab{position:fixed;right:18px;bottom:calc(76px + env(safe-area-inset-bottom));height:50px;padding:0 20px;border-radius:999px;background:var(--blue);color:#fff;border:0;font-weight:600;font-size:14px;box-shadow:0 8px 20px rgba(29,78,216,.4);cursor:pointer;z-index:30;display:none}
+.mt-s{margin-top:6px}.row.gap{gap:6px}.inv .amt{text-align:right}.inv .amt .row{justify-content:flex-end}
 /* pasek: praca bez internetu / wpisy czekające na wysłanie */
 .btn.small{height:30px;padding:0 12px;font-size:12px}
 .offbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:9px 24px;background:#F1F5F9;border-bottom:1px solid var(--line);font-size:13px;color:#334155}
